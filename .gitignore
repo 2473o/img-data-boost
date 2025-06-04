@@ -10,5 +10,7 @@ wheels/
 .venv
 
 # datasets source && output
-src
-result
+src/
+result/
+result_augmented/
+logs/
