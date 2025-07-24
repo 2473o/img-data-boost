@@ -7,6 +7,7 @@ import os
 import random
 import logging
 import numpy as np
+import gc
 from tqdm import tqdm
 from params import Config
 from utils.voc import load_voc_annotation, save_voc_annotation
@@ -70,6 +71,9 @@ def apply_transform_and_save(combo: List[Tuple[str, A.BasicTransform]], image: n
 
         cv2.imwrite(img_save_path, aug_img)
         save_voc_annotation(xml_save_path, f"{save_name}.{config.image_type}", aug_img.shape, aug_bboxes, aug_labels)
+        
+        # 释放内存
+        del aug_img, augmented
         return True
     except Exception as e:
         logger.error(f"Error processing combo {suffix}: {str(e)}")
@@ -83,6 +87,7 @@ def generate_transform_combinations(
     config: Config,
     max_combinations: int = 50,
     max_transforms_per_combo: int = 3,
+    max_workers: int = 4,
 ) -> None:
     images_dir = os.path.join(config.dest, "images")
     annotations_dir = os.path.join(config.dest, "annotations")
@@ -131,13 +136,22 @@ def generate_transform_combinations(
 
     logger.info(f"为 {config.image_name} 生成 {len(combos)} 个变换组合")
 
-    results = []
-    for combo in tqdm(combos, desc=f"处理 {config.image_name}"):
-        result = apply_transform_and_save(combo, image, bboxes, config)
-        results.append(result)
+    # 多线程处理
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        futures = []
+        for combo in combos:
+            future = executor.submit(apply_transform_and_save, combo, image, bboxes, config)
+            futures.append(future)
+        
+        results = []
+        for future in tqdm(futures, desc=f"处理 {config.image_name}"):
+            results.append(future.result())
 
     success_count = sum(1 for r in results if r)
     logger.info(f"成功应用 {success_count}/{len(combos)} 个组合")
+    
+    # 强制垃圾回收
+    gc.collect()
 
 
 def save_original_image(image: np.ndarray, bboxes: List[BBox], config: Config):
@@ -160,7 +174,7 @@ def save_original_image(image: np.ndarray, bboxes: List[BBox], config: Config):
 
 if __name__ == "__main__":
     cfg = Config()
-    cfg.output = "./result"
+    # cfg.output = "./result"
     dir_path = os.path.join(cfg.base, cfg.dataset, "images")
 
     std_min = 3.16 / 255  # ≈ 0.0124
@@ -196,9 +210,9 @@ if __name__ == "__main__":
         "special_channel_shuffle": A.ChannelShuffle(p=1.0),
     }
 
-    file_list = [r"Base_100001.png"]
-    # for filename in os.listdir(dir_path):
-    for filename in file_list:
+    # file_list = [r"Base_100001.png"]
+    for filename in os.listdir(dir_path):
+    # for filename in file_list:
         name, ext = os.path.splitext(filename)
         if ext.lower() not in [".jpg", ".jpeg", ".png", ".bmp"]:
             continue
@@ -221,7 +235,7 @@ if __name__ == "__main__":
 
             try:
                 # 主要脚本逻辑
-                generate_transform_combinations(distortions, image, bboxes, cfg, max_combinations=50, max_transforms_per_combo=3)
+                generate_transform_combinations(distortions, image, bboxes, cfg, max_combinations=25, max_transforms_per_combo=4)
             except Exception as e:
                 logging.exception(f"主逻辑出错: {str(e)}")
         except Exception as e:
