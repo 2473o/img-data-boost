@@ -9,10 +9,24 @@ import logging
 import numpy as np
 import gc
 from tqdm import tqdm
-from params import Config
+from params import Config, LabelType
 from utils.voc import load_voc_annotation, save_voc_annotation
+from utils.labelme import load_labelme_annotation, save_labelme_annotation
 from model import BBox
 from log import logger
+
+
+def _load_annotation(config: Config):
+    if config.label_type == LabelType.JSON:
+        return load_labelme_annotation(config.json_path())
+    return load_voc_annotation(config.xml_path())
+
+
+def _save_annotation(path: str, filename: str, image_shape: Tuple[int, int, int], bboxes, labels, config: Config):
+    if config.label_type == LabelType.JSON:
+        save_labelme_annotation(path, filename, image_shape, bboxes, labels)
+    else:
+        save_voc_annotation(path, filename, image_shape, bboxes, labels)
 
 
 def apply_transform_and_save(combo: List[Tuple[str, A.BasicTransform]], image: np.ndarray, bboxes: List[BBox], config: Config):
@@ -47,7 +61,7 @@ def apply_transform_and_save(combo: List[Tuple[str, A.BasicTransform]], image: n
         has_spatial_transform = any(name in spatial_transforms for name, _ in combo)
         transform = A.Compose(
             transforms,
-            bbox_params=A.BboxParams(format="pascal_voc", label_fields=["category_ids"]) if has_spatial_transform else None,
+            bbox_params=A.BboxParams(coord_format="pascal_voc", label_fields=["category_ids"]) if has_spatial_transform else None,
         )
 
         try:
@@ -67,10 +81,11 @@ def apply_transform_and_save(combo: List[Tuple[str, A.BasicTransform]], image: n
         os.makedirs(dest_annotations_dir, exist_ok=True)
 
         img_save_path = os.path.join(dest_images_dir, f"{save_name}.{config.image_type}")
-        xml_save_path = os.path.join(dest_annotations_dir, f"{save_name}.xml")
+        ann_ext = "json" if config.label_type == LabelType.JSON else "xml"
+        ann_save_path = os.path.join(dest_annotations_dir, f"{save_name}.{ann_ext}")
 
         cv2.imwrite(img_save_path, aug_img)
-        save_voc_annotation(xml_save_path, f"{save_name}.{config.image_type}", aug_img.shape, aug_bboxes, aug_labels)
+        _save_annotation(ann_save_path, f"{save_name}.{config.image_type}", aug_img.shape, aug_bboxes, aug_labels, config)
         
         # 释放内存
         del aug_img, augmented
@@ -163,41 +178,43 @@ def save_original_image(image: np.ndarray, bboxes: List[BBox], config: Config):
     os.makedirs(dest_annotations_dir, exist_ok=True)
 
     img_save_path = os.path.join(dest_images_dir, f"{save_name}.{config.image_type}")
-    xml_save_path = os.path.join(dest_annotations_dir, f"{save_name}.xml")
+    ann_ext = "json" if config.label_type == LabelType.JSON else "xml"
+    ann_save_path = os.path.join(dest_annotations_dir, f"{save_name}.{ann_ext}")
 
     bbox_coords = [[b.xmin, b.ymin, b.xmax, b.ymax] for b in bboxes]
     bbox_labels = [b.label for b in bboxes]
 
     cv2.imwrite(img_save_path, image)
-    save_voc_annotation(xml_save_path, f"{save_name}.{config.image_type}", image.shape, bbox_coords, bbox_labels)
+    _save_annotation(ann_save_path, f"{save_name}.{config.image_type}", image.shape, bbox_coords, bbox_labels, config)
 
 
 if __name__ == "__main__":
     cfg = Config()
     # cfg.output = "./result"
-    dir_path = os.path.join(cfg.base, cfg.dataset, "images")
+    # dir_path = os.path.join(cfg.base, cfg.dataset, "images")
+    dir_path = cfg.image_dir
 
     std_min = 3.16 / 255  # ≈ 0.0124
     std_max = 7.07 / 255  # ≈ 0.0277
     distortions = {
         "distortions_elastic": A.ElasticTransform(alpha=120, sigma=120 * 0.05, p=1.0),
-        "distortions_grid": A.GridDistortion(num_steps=10, distort_limit=1, p=1.0),
-        "distortions_optical": A.OpticalDistortion(distort_limit=0.5, p=1.0),
+        "distortions_grid": A.GridDistortion(num_steps=10, distort_range=(-1, 1), p=1.0),
+        "distortions_optical": A.OpticalDistortion(distort_range=(-0.5, 0.5), p=1.0),
         "distortions_perspective": A.Perspective(scale=(0.05, 0.1), p=1.0),
-        "distortions_rotate": A.Rotate(limit=45, p=1.0),
+        "distortions_rotate": A.Rotate(angle_range=(-45, 45), p=1.0),
         "distortions_shift_scale_rotate": A.Affine(
             scale=(0.9, 1.1), translate_percent={"x": (-0.1, 0.1), "y": (-0.1, 0.1)}, rotate=(-45, 45), p=1.0
         ),
-        "color_hue_saturation": A.HueSaturationValue(hue_shift_limit=20, sat_shift_limit=30, val_shift_limit=20, p=1.0),
-        "color_rgb_shift": A.RGBShift(r_shift_limit=20, g_shift_limit=20, b_shift_limit=20, p=1.0),
-        "color_random_brightness_contrast": A.RandomBrightnessContrast(brightness_limit=0.2, contrast_limit=0.2, p=1.0),
-        "color_clahe": A.CLAHE(clip_limit=4.0, tile_grid_size=(8, 8), p=1.0),
-        "color_solarize": A.Solarize(threshold_range=(0.3, 0.7), p=1.0),  # checked
-        "blur_noise_gaussian_blur": A.GaussianBlur(blur_limit=(3, 7), p=1.0),
-        "blur_noise_motion_blur": A.MotionBlur(blur_limit=7, p=1.0),
-        "blur_noise_median_blur": A.MedianBlur(blur_limit=7, p=1.0),
+        "color_hue_saturation": A.HueSaturationValue(hue_shift_range=(-20, 20), sat_shift_range=(-30, 30), val_shift_range=(-20, 20), p=1.0),
+        "color_rgb_shift": A.RGBShift(r_shift_range=(-20, 20), g_shift_range=(-20, 20), b_shift_range=(-20, 20), p=1.0),
+        "color_random_brightness_contrast": A.RandomBrightnessContrast(brightness_range=(-0.2, 0.2), contrast_range=(-0.2, 0.2), p=1.0),
+        "color_clahe": A.CLAHE(clip_range=(1.0, 4.0), tile_grid_size=(8, 8), p=1.0),
+        "color_solarize": A.Solarize(threshold_range=(0.3, 0.7), p=1.0),
+        "blur_noise_gaussian_blur": A.GaussianBlur(blur_range=(3, 7), p=1.0),
+        "blur_noise_motion_blur": A.MotionBlur(blur_range=(3, 7), p=1.0),
+        "blur_noise_median_blur": A.MedianBlur(blur_range=(3, 7), p=1.0),
         "blur_noise_gaussian_noise": A.GaussNoise(std_range=(std_min, std_max), p=1.0),
-        "blur_noise_iso_noise": A.ISONoise(color_shift=(0.01, 0.05), intensity=(0.1, 0.5), p=1.0),
+        "blur_noise_iso_noise": A.ISONoise(color_shift_range=(0.01, 0.05), intensity_range=(0.1, 0.5), p=1.0),
         "quality_image_compression": A.ImageCompression(quality_range=(50, 100), p=1.0),
         "quality_downscale": A.Downscale(scale_range=(0.25, 0.5), p=1.0),
         "special_coarse_dropout": A.CoarseDropout(
@@ -225,7 +242,7 @@ if __name__ == "__main__":
             if image is None:
                 raise FileNotFoundError(f"无法加载图像: {cfg.image_path()}")
 
-            bbox_data, label_data = load_voc_annotation(cfg.xml_path())
+            bbox_data, label_data = _load_annotation(cfg)
             if not bbox_data or not label_data:
                 logger.warning(f"No valid annotations for {cfg.image_name}. Skipping transformations.")
                 continue

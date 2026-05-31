@@ -7,7 +7,7 @@ from PIL import Image
 import xml.etree.ElementTree as ET
 import numpy as np
 
-image_type = "png"
+image_type = "jpg"
 
 
 class VOCViewer:

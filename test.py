@@ -1,89 +1,97 @@
 import os
-import lxml.etree as ET
 import cv2
 import matplotlib.pyplot as plt
 import albumentations as A
 
-from params import *
-from model import *
+from params import Config, LabelType
+from utils.labelme import load_labelme_annotation, save_labelme_annotation
+from utils.voc import load_voc_annotation, save_voc_annotation
 
-image = "Base_100001"
+cfg = Config()
+cfg.base = "."
+cfg.dataset = "A_train"
+cfg.image_name = "frame_00002"
+cfg.image_type = "jpg"
+cfg.label_type = LabelType.JSON
 
-# === 读取 XML 标注 ===
-xml_path = os.path.join(annotation_dir, f"{image}.xml")
-ann_tree = ET.parse(xml_path)
-root = ann_tree.getroot()
+if cfg.label_type == LabelType.JSON:
+    ann_path = os.path.join(cfg.source, "label", f"{cfg.image_name}.json")
+    bboxes, labels = load_labelme_annotation(ann_path)
+else:
+    ann_path = os.path.join(cfg.source, "annotations", f"{cfg.image_name}.xml")
+    bboxes, labels = load_voc_annotation(ann_path)
 
-# === 加载图像 ===
-img_path = os.path.join(image_dir, f"{image}.{image_type}")
+print(f"Loaded {len(bboxes)} bboxes, labels: {labels}")
+
+img_path = os.path.join(cfg.source, "Image", f"{cfg.image_name}.{cfg.image_type}")
 img = cv2.imread(img_path)
 
-# === 解析标注框 ===
-bboxes = []
-labels = []
-for obj in root.findall("object"):
-    bbox = obj.find("bndbox")
-    xmin = int(bbox.find("xmin").text)
-    ymin = int(bbox.find("ymin").text)
-    xmax = int(bbox.find("xmax").text)
-    ymax = int(bbox.find("ymax").text)
-    label = obj.find("name").text
-    bboxes.append([xmin, ymin, xmax, ymax])
-    labels.append(label)
+vis = img.copy()
+for box, label in zip(bboxes, labels):
+    x1, y1, x2, y2 = box
+    cv2.rectangle(vis, (x1, y1), (x2, y2), (0, 255, 0), 2)
+    cv2.putText(vis, label, (x1, y1 - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
 
-# === albumentations 增强管道 ===
+plt.imshow(cv2.cvtColor(vis, cv2.COLOR_BGR2RGB))
+plt.title(f"{cfg.image_name} - {len(bboxes)} bboxes")
+plt.axis("off")
+plt.show()
+
 transform = A.Compose(
     [
         A.OneOf(
             [
-                A.ElasticTransform(alpha=120, sigma=120 * 0.05, alpha_affine=20, p=1.0),
-                A.GridDistortion(num_steps=5, distort_limit=0.3, p=1.0),
-                A.OpticalDistortion(distort_limit=0.5, shift_limit=0.05, p=1.0),
+                A.ElasticTransform(alpha=120, sigma=120 * 0.05, p=1.0),
+                A.GridDistortion(num_steps=5, p=1.0),
+                A.OpticalDistortion(p=1.0),
                 A.Perspective(scale=(0.05, 0.1), p=1.0),
             ],
             p=1.0,
         )
     ],
-    bbox_params=A.BboxParams(format="pascal_voc", label_fields=["category_ids"]),
+    bbox_params=A.BboxParams(coord_format="pascal_voc", label_fields=["category_ids"]),
 )
 
-# === 执行增强 ===
 aug = transform(image=img, bboxes=bboxes, category_ids=labels)
 aug_img = aug["image"]
 aug_bboxes = aug["bboxes"]
 aug_labels = aug["category_ids"]
 
-# === 可视化 ===
-for box in aug_bboxes:
+for box, label in zip(aug_bboxes, aug_labels):
     x1, y1, x2, y2 = map(int, box)
-    _image = aug_img
-    cv2.rectangle(_image, (x1, y1), (x2, y2), (0, 255, 0), 2)
+    cv2.rectangle(aug_img, (x1, y1), (x2, y2), (0, 255, 0), 2)
+    cv2.putText(aug_img, label, (x1, y1 - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+
 plt.imshow(cv2.cvtColor(aug_img, cv2.COLOR_BGR2RGB))
-plt.title("Albumentations Augmented")
+plt.title(f"{cfg.image_name} - augmented - {len(aug_bboxes)} bboxes")
 plt.axis("off")
 plt.show()
 
-# === 保存图像 ===
-save_name = f"{image}_distorted"
-cv2.imwrite(os.path.join(image_dir, f"{save_name}.png"), aug_img)
+save_name = f"{cfg.image_name}_distorted"
+dest_images_dir = os.path.join(cfg.dest, "images")
+dest_annotations_dir = os.path.join(cfg.dest, "annotations")
+os.makedirs(dest_images_dir, exist_ok=True)
+os.makedirs(dest_annotations_dir, exist_ok=True)
 
-# === 保存新的 XML ===
-new_root = ET.Element("annotation")
-ET.SubElement(new_root, "filename").text = f"{save_name}.png"
-size = ET.SubElement(new_root, "size")
-ET.SubElement(size, "width").text = str(aug_img.shape[1])
-ET.SubElement(size, "height").text = str(aug_img.shape[0])
-ET.SubElement(size, "depth").text = str(aug_img.shape[2])
+img_save_path = os.path.join(dest_images_dir, f"{save_name}.{cfg.image_type}")
+cv2.imwrite(img_save_path, aug_img)
+print(f"Saved image to {img_save_path}")
 
-for label, box in zip(aug_labels, aug_bboxes):
-    obj = ET.SubElement(new_root, "object")
-    ET.SubElement(obj, "name").text = label
-    bndbox = ET.SubElement(obj, "bndbox")
-    x1, y1, x2, y2 = map(int, box)
-    ET.SubElement(bndbox, "xmin").text = str(x1)
-    ET.SubElement(bndbox, "ymin").text = str(y1)
-    ET.SubElement(bndbox, "xmax").text = str(x2)
-    ET.SubElement(bndbox, "ymax").text = str(y2)
+ann_ext = "json" if cfg.label_type == LabelType.JSON else "xml"
+ann_save_path = os.path.join(dest_annotations_dir, f"{save_name}.{ann_ext}")
 
-new_tree = ET.ElementTree(new_root)
-new_tree.write(os.path.join(annotation_dir, f"{save_name}.xml"), pretty_print=True)
+if cfg.label_type == LabelType.JSON:
+    save_labelme_annotation(ann_save_path, f"{save_name}.{cfg.image_type}", aug_img.shape, aug_bboxes, aug_labels)
+else:
+    save_voc_annotation(ann_save_path, f"{save_name}.{cfg.image_type}", aug_img.shape, aug_bboxes, aug_labels)
+
+print(f"Saved annotation to {ann_save_path}")
+
+if cfg.label_type == LabelType.JSON:
+    bboxes2, labels2 = load_labelme_annotation(ann_save_path)
+else:
+    bboxes2, labels2 = load_voc_annotation(ann_save_path)
+
+assert len(aug_bboxes) == len(bboxes2), f"Bbox count mismatch: {len(aug_bboxes)} != {len(bboxes2)}"
+assert list(aug_labels) == labels2, f"Labels mismatch: {list(aug_labels)} != {labels2}"
+print("Roundtrip verification passed!")

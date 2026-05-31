@@ -14,3 +14,6 @@ src/
 result/
 result_augmented/
 logs/
+
+A_train/
+A_train.zip
