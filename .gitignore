@@ -13,6 +13,8 @@ wheels/
 src/
 result/
 result_augmented/
+albumentationsX_README.md
+
 logs/
 
 A_train/
