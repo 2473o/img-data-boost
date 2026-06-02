@@ -7,8 +7,8 @@ class LabelType(Enum):
     JSON = "json"
 
 class Config(BaseModel):
-    base: str = r"D:\\project\\img-data-boost\\"
-    output: str = r"D:\\project\\img-data-boost\\result"
+    base: str = r"G:\\Alelx\\datasets"
+    output: str = r"G:\\Alelx\\datasets\\A_train_augmented"
 
     dataset: str = "A_train"
     image_type: str = "jpg"
